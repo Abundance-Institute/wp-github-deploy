@@ -14,11 +14,16 @@ class WPGD_Deployment_Tracker {
         add_action( self::HOOK, [ $this, 'process' ] );
     }
 
-    public function dispatch( string $source, array $context ): bool {
+    public function dispatch( string $source, array $context, bool $immediate = true ): bool {
         $id = wp_generate_uuid4();
         $job = [ 'id' => $id, 'source' => $source, 'context' => $context,
             'attempt' => 0, 'created_at' => time(), 'state' => 'dispatch' ];
         update_option( self::PREFIX . $id, $job, false );
+        if ( ! $immediate ) {
+            // Queue the GitHub API call onto WP-Cron so web requests don't block PHP-FPM workers.
+            $this->schedule( $id, 1 );
+            return true;
+        }
         // Persist the recovery event before making a network request.
         $this->schedule( $id, 120 );
         return $this->process( $id );

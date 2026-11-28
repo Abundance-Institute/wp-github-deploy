@@ -36,16 +36,16 @@ class WPGD_Deploy_Manager {
             return true;
         }
 
-        return $this->deploy_now( $trigger_source, $context );
+        return $this->deploy_now( $trigger_source, $context, wp_doing_cron() );
     }
 
-    public function deploy_now( string $reason = 'manual', array $context = [] ): bool {
+    public function deploy_now( string $reason = 'manual', array $context = [], bool $immediate = true ): bool {
         $this->api->clear_status_cache();
 
         // The tracker persists a recovery job before contacting GitHub and
         // records the exact workflow outcome separately from dispatch acceptance.
         $pending_before = $this->debounce->get_pending_info();
-        $success = wpgd()->tracker->dispatch( $reason, $context );
+        $success = wpgd()->tracker->dispatch( $reason, $context, $immediate );
         // Preserve edits queued by another request while GitHub was responding.
         if ( $pending_before && $this->debounce->get_pending_info() === $pending_before ) {
             $this->debounce->clear();

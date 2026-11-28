@@ -51,7 +51,7 @@ class WPGD_GitHub_API {
         $response = wp_remote_post( $url, [
             'headers' => $this->get_headers(),
             'body'    => wp_json_encode( $body ),
-            'timeout' => 30,
+            'timeout' => 10,
         ] );
 
         if ( is_wp_error( $response ) ) {
@@ -291,7 +291,8 @@ class WPGD_GitHub_API {
             ],
         ];
 
-        set_transient( 'wpgd_last_deploy_status', $result, 15 );
+        $ttl = ( $latest_run['status'] ?? '' ) === 'completed' ? 60 : 15;
+        set_transient( 'wpgd_last_deploy_status', $result, $ttl );
 
         return $result;
     }

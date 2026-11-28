@@ -29,17 +29,12 @@ class WPGD_Settings {
     private $cache = [];
 
     public function __construct() {
-        $this->load_cache();
-    }
-
-    private function load_cache(): void {
-        foreach ( array_keys( self::DEFAULTS ) as $key ) {
-            $this->cache[ $key ] = get_option( self::PREFIX . $key, self::DEFAULTS[ $key ] );
-        }
+        // Options are loaded lazily in get() so public/REST requests do not query
+        // or unserialize all 16 plugin options on plugins_loaded.
     }
 
     public function get( string $key, $default = null ) {
-        if ( isset( $this->cache[ $key ] ) ) {
+        if ( array_key_exists( $key, $this->cache ) ) {
             return $this->cache[ $key ];
         }
 
@@ -51,7 +46,8 @@ class WPGD_Settings {
 
     public function set( string $key, $value ): bool {
         $this->cache[ $key ] = $value;
-        return update_option( self::PREFIX . $key, $value );
+        $autoload = ( $key === 'deploy_history' ) ? false : null;
+        return update_option( self::PREFIX . $key, $value, $autoload );
     }
 
     public function delete( string $key ): bool {
@@ -62,7 +58,8 @@ class WPGD_Settings {
     public function set_defaults(): void {
         foreach ( self::DEFAULTS as $key => $value ) {
             if ( get_option( self::PREFIX . $key ) === false ) {
-                add_option( self::PREFIX . $key, $value );
+                $autoload = ( $key === 'deploy_history' ) ? false : true;
+                add_option( self::PREFIX . $key, $value, '', $autoload );
             }
         }
     }
@@ -92,11 +89,28 @@ class WPGD_Settings {
             return '';
         }
 
-        $key = wp_salt( 'auth' );
-        $iv = substr( md5( $key ), 0, 16 );
-        
+        $salt = wp_salt( 'auth' );
+
         if ( function_exists( 'openssl_encrypt' ) ) {
-            return base64_encode( openssl_encrypt( $token, 'AES-256-CBC', $key, 0, $iv ) );
+            $key     = hash( 'sha256', $salt, true );
+            $methods = openssl_get_cipher_methods( true );
+
+            if ( in_array( 'aes-256-gcm', $methods, true ) ) {
+                $iv         = random_bytes( 12 );
+                $tag        = '';
+                $ciphertext = openssl_encrypt( $token, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, '', 16 );
+                if ( $ciphertext !== false && strlen( $tag ) === 16 ) {
+                    return 'v2:' . base64_encode( $iv . $tag . $ciphertext );
+                }
+            }
+
+            $iv         = random_bytes( 16 );
+            $ciphertext = openssl_encrypt( $token, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv );
+            if ( $ciphertext !== false ) {
+                $mac_key = hash( 'sha256', 'wpgd-mac:' . $salt, true );
+                $mac     = hash_hmac( 'sha256', $iv . $ciphertext, $mac_key, true );
+                return 'v1:' . base64_encode( $iv . $mac . $ciphertext );
+            }
         }
 
         return base64_encode( $token );
@@ -107,11 +121,44 @@ class WPGD_Settings {
             return '';
         }
 
-        $key = wp_salt( 'auth' );
-        $iv = substr( md5( $key ), 0, 16 );
-        
-        if ( function_exists( 'openssl_encrypt' ) ) {
-            $decrypted = openssl_decrypt( base64_decode( $encrypted ), 'AES-256-CBC', $key, 0, $iv );
+        $salt = wp_salt( 'auth' );
+
+        if ( function_exists( 'openssl_decrypt' ) ) {
+            if ( str_starts_with( $encrypted, 'v2:' ) ) {
+                $raw = base64_decode( substr( $encrypted, 3 ), true );
+                if ( $raw === false || strlen( $raw ) < 28 ) {
+                    return '';
+                }
+                $key        = hash( 'sha256', $salt, true );
+                $iv         = substr( $raw, 0, 12 );
+                $tag        = substr( $raw, 12, 16 );
+                $ciphertext = substr( $raw, 28 );
+                $decrypted  = openssl_decrypt( $ciphertext, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag );
+                return $decrypted !== false ? $decrypted : '';
+            }
+
+            if ( str_starts_with( $encrypted, 'v1:' ) ) {
+                $raw = base64_decode( substr( $encrypted, 3 ), true );
+                if ( $raw === false || strlen( $raw ) < 48 ) {
+                    return '';
+                }
+                $key        = hash( 'sha256', $salt, true );
+                $mac_key    = hash( 'sha256', 'wpgd-mac:' . $salt, true );
+                $iv         = substr( $raw, 0, 16 );
+                $mac        = substr( $raw, 16, 32 );
+                $ciphertext = substr( $raw, 48 );
+                $expected   = hash_hmac( 'sha256', $iv . $ciphertext, $mac_key, true );
+                if ( ! hash_equals( $expected, $mac ) ) {
+                    return '';
+                }
+                $decrypted = openssl_decrypt( $ciphertext, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv );
+                return $decrypted !== false ? $decrypted : '';
+            }
+
+            // Legacy format (static MD5 IV, raw salt key): preserved so existing
+            // production tokens continue to decrypt seamlessly until re-saved.
+            $iv        = substr( md5( $salt ), 0, 16 );
+            $decrypted = openssl_decrypt( base64_decode( $encrypted ), 'AES-256-CBC', $salt, 0, $iv );
             return $decrypted !== false ? $decrypted : '';
         }
 

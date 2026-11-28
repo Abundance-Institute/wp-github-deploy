@@ -52,6 +52,7 @@
                 },
                 success: function(response) {
                     if (response.success) {
+                        WPGD.isActiveDeploy = true;
                         WPGD.showNotice('success', response.data.message);
                         WPGD.updateStatus();
                         // Reload to show updated history
@@ -92,6 +93,8 @@
                     if (response.success) {
                         WPGD.showNotice('success', response.data.message);
                         WPGD.hidePendingBanner();
+                        WPGD.hadPendingDeploy = false;
+                        WPGD.isActiveDeploy = false;
                     } else {
                         WPGD.showNotice('error', response.data.message);
                     }
@@ -199,14 +202,89 @@
             $('#wpgd-post-types-grid input[type="checkbox"]').prop('checked', false);
         },
 
+        ACTIVE_POLL_INTERVAL: 15000,
+        IDLE_POLL_INTERVAL: 60000,
+        statusTimer: null,
+        countdownInterval: null,
+        isFetchingStatus: false,
+        lastPollAt: 0,
+        isActiveDeploy: false,
+        lastRunSignature: null,
+
         startStatusPolling: function() {
-            this.statusInterval = setInterval(this.updateStatus.bind(this), 15000);
-            if ($('#wpgd-pending-banner').length) {
-                this.countdownInterval = setInterval(this.updateCountdown.bind(this), 1000);
+            const $statusCard = $('.wpgd-status-card');
+            const initialRunId = $statusCard.attr('data-run-id') || '';
+            const initialRunStatus = $statusCard.attr('data-run-status') || '';
+            const initialRunConclusion = $statusCard.attr('data-run-conclusion') || '';
+
+            if (initialRunId) {
+                this.lastRunSignature = initialRunId + ':' + initialRunStatus + ':' + initialRunConclusion;
+            }
+
+            this.hadPendingDeploy = $('#wpgd-pending-banner').length > 0;
+            this.isActiveDeploy = this.hadPendingDeploy || (Boolean(initialRunStatus) && initialRunStatus !== 'completed');
+            this.lastPollAt = Date.now();
+
+            if (this.hadPendingDeploy) {
+                this.startCountdown();
+            }
+
+            document.addEventListener('visibilitychange', this.handleVisibilityChange.bind(this));
+            this.scheduleNextPoll();
+        },
+
+        handleVisibilityChange: function() {
+            if (document.hidden) {
+                this.stopPollTimer();
+                return;
+            }
+
+            const elapsed = Date.now() - this.lastPollAt;
+            const threshold = this.isActiveDeploy ? this.ACTIVE_POLL_INTERVAL : this.IDLE_POLL_INTERVAL;
+            if (elapsed >= threshold) {
+                this.updateStatus();
+            } else {
+                this.scheduleNextPoll(threshold - elapsed);
             }
         },
 
+        stopPollTimer: function() {
+            if (this.statusTimer) {
+                clearTimeout(this.statusTimer);
+                this.statusTimer = null;
+            }
+        },
+
+        scheduleNextPoll: function(delayOverride) {
+            this.stopPollTimer();
+            if (document.hidden) {
+                return;
+            }
+
+            const delay = typeof delayOverride === 'number'
+                ? Math.max(1000, delayOverride)
+                : (this.isActiveDeploy ? this.ACTIVE_POLL_INTERVAL : this.IDLE_POLL_INTERVAL);
+
+            this.statusTimer = setTimeout(this.updateStatus.bind(this), delay);
+        },
+
+        startCountdown: function() {
+            if (this.countdownInterval) {
+                clearInterval(this.countdownInterval);
+                this.countdownInterval = null;
+            }
+            this.countdownInterval = setInterval(this.updateCountdown.bind(this), 1000);
+        },
+
         updateStatus: function() {
+            if (document.hidden || this.isFetchingStatus) {
+                return;
+            }
+
+            this.stopPollTimer();
+            this.isFetchingStatus = true;
+            this.lastPollAt = Date.now();
+
             $.ajax({
                 url: wpgdAdmin.ajaxUrl,
                 type: 'POST',
@@ -217,8 +295,9 @@
                 success: function(response) {
                     if (response.success) {
                         const data = response.data;
+                        const runStatus = data.latest_run ? data.latest_run.status : '';
                         if (data.latest_run) {
-                            const signature = data.latest_run.id + ':' + data.latest_run.status + ':' + data.latest_run.conclusion;
+                            const signature = data.latest_run.id + ':' + data.latest_run.status + ':' + (data.latest_run.conclusion || '');
                             if (WPGD.lastRunSignature && WPGD.lastRunSignature !== signature && data.latest_run.status === 'completed') {
                                 location.reload();
                                 return;
@@ -233,11 +312,17 @@
                             // If deploy just executed, reload to see results
                             if (WPGD.hadPendingDeploy) {
                                 location.reload();
+                                return;
                             }
                         }
                         
                         WPGD.hadPendingDeploy = !!data.pending;
+                        WPGD.isActiveDeploy = !!data.pending || (Boolean(runStatus) && runStatus !== 'completed');
                     }
+                },
+                complete: function() {
+                    WPGD.isFetchingStatus = false;
+                    WPGD.scheduleNextPoll();
                 }
             });
         },
@@ -289,7 +374,7 @@
                 `);
                 
                 $('.wpgd-header').after($banner);
-                this.countdownInterval = setInterval(this.updateCountdown.bind(this), 1000);
+                this.startCountdown();
             } else {
                 // Update existing banner
                 const minutes = Math.floor(timeRemaining / 60);
@@ -308,6 +393,7 @@
             
             if (this.countdownInterval) {
                 clearInterval(this.countdownInterval);
+                this.countdownInterval = null;
             }
         },
 

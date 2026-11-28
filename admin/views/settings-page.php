@@ -91,7 +91,12 @@ $history = $this->settings->get_history( 10 );
 
     <!-- Status Card -->
     <?php if ( $is_configured ) : ?>
-        <div class="wpgd-status-card <?php echo $latest_run && $latest_run['conclusion'] === 'failure' ? 'is-error' : ''; ?>">
+        <div
+            class="wpgd-status-card <?php echo $latest_run && $latest_run['conclusion'] === 'failure' ? 'is-error' : ''; ?>"
+            data-run-id="<?php echo esc_attr( $latest_run['id'] ?? '' ); ?>"
+            data-run-status="<?php echo esc_attr( $latest_run['status'] ?? '' ); ?>"
+            data-run-conclusion="<?php echo esc_attr( $latest_run['conclusion'] ?? '' ); ?>"
+        >
             <div class="wpgd-status-row">
                 <span class="wpgd-status-icon success"><span class="dashicons dashicons-yes-alt"></span></span>
                 <span class="wpgd-status-label"><?php esc_html_e( 'Connected to:', 'wp-github-deploy' ); ?></span>
